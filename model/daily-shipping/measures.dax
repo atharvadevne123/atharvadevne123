@@ -1,0 +1,314 @@
+// =====================================================================
+//  Daily shipping report: measures and two calculated columns
+//
+//  Create the measures in an empty table called _Measures
+//  (Home > Enter data > name it _Measures > Load, then hide its column).
+//  Nothing on a page is a raw column dragged in and auto summarised.
+//
+//  Model: FactPackage[ShipDate] (many) -> DimDate[Date] (one), single
+//  direction. DimDate marked as the date table.
+// =====================================================================
+
+
+// ---------------------------------------------------------------------
+//  CALCULATED COLUMNS on DimDate (Table tools > New column)
+// ---------------------------------------------------------------------
+
+// True on the most recent ship date in the data, whichever source it came from.
+Is Latest Ship Day =
+DimDate[Date] = MAX ( FactPackage[ShipDate] )
+
+// Slicer for the Today page. Select "Latest ship day" once and save: the
+// selection keeps pointing at the newest day after every refresh, while
+// any earlier day can still be picked. Sort this column by DimDate[Date].
+Ship Day Pick =
+IF (
+    DimDate[Is Latest Ship Day],
+    "Latest ship day",
+    FORMAT ( DimDate[Date], "ddd d mmm yyyy" )
+)
+
+
+// ---------------------------------------------------------------------
+//  CORE. Definitions agreed with the requester:
+//    Packages  distinct oLPNs, each counted once whatever its part lines
+//    Orders    distinct orders
+//    Kits      sum of kit quantity
+//  FactPackage already has one row per oLPN. DISTINCTCOUNT is used anyway
+//  so a load problem can never inflate Packages (see Duplicate oLPN Rows).
+// ---------------------------------------------------------------------
+
+Packages = DISTINCTCOUNT ( FactPackage[OLPN] )
+
+Orders = DISTINCTCOUNT ( FactPackage[OrderID] )
+
+Kits = SUM ( FactPackage[KitQty] )
+
+Kits per Package = DIVIDE ( [Kits], [Packages] )
+
+Packages per Order = DIVIDE ( [Packages], [Orders] )
+
+
+// ---------------------------------------------------------------------
+//  DOMESTIC AND INTERNATIONAL (for cards; visuals can use Region instead)
+//  Domestic = ship to country US. Blank country is "Unknown" and appears
+//  on the data quality page, so Domestic + International can be a little
+//  below the total until that is clean.
+// ---------------------------------------------------------------------
+
+Packages Domestic      = CALCULATE ( [Packages], FactPackage[Region] = "Domestic" )
+Packages International = CALCULATE ( [Packages], FactPackage[Region] = "International" )
+Orders Domestic        = CALCULATE ( [Orders],   FactPackage[Region] = "Domestic" )
+Orders International   = CALCULATE ( [Orders],   FactPackage[Region] = "International" )
+Kits Domestic          = CALCULATE ( [Kits],     FactPackage[Region] = "Domestic" )
+Kits International     = CALCULATE ( [Kits],     FactPackage[Region] = "International" )
+
+
+// ---------------------------------------------------------------------
+//  SAME WEEKDAY. Compare a day with the same weekday over the previous 26
+//  weeks: a Monday with the last 26 Mondays. Weekdays with no shipments
+//  (holidays) are skipped because AVERAGEX ignores blanks.
+//  Use with a single day selected. Region, condition, container and the
+//  other slicers still apply, so "wet ice Mondays" works as expected.
+// ---------------------------------------------------------------------
+
+Packages Same Weekday Avg =
+VAR SelDate = MAX ( DimDate[Date] )
+VAR PriorDays =
+    CALCULATETABLE (
+        VALUES ( DimDate[Date] ),
+        REMOVEFILTERS ( DimDate ),
+        DimDate[Date] < SelDate,
+        DimDate[Date] >= SelDate - 7 * 26,
+        DimDate[WeekdayNumber] = WEEKDAY ( SelDate, 2 )
+    )
+RETURN
+    IF ( HASONEVALUE ( DimDate[Date] ), AVERAGEX ( PriorDays, [Packages] ) )
+
+Packages vs Same Weekday % =
+VAR Avg = [Packages Same Weekday Avg]
+RETURN IF ( NOT ISBLANK ( [Packages] ), DIVIDE ( [Packages] - Avg, Avg ) )
+
+// "3 of 27" means two of the last 26 same weekdays shipped more.
+Packages Same Weekday Rank =
+VAR SelDate = MAX ( DimDate[Date] )
+VAR ThisDay = [Packages]
+VAR PriorDays =
+    CALCULATETABLE (
+        VALUES ( DimDate[Date] ),
+        REMOVEFILTERS ( DimDate ),
+        DimDate[Date] < SelDate,
+        DimDate[Date] >= SelDate - 7 * 26,
+        DimDate[WeekdayNumber] = WEEKDAY ( SelDate, 2 )
+    )
+VAR WithData = FILTER ( PriorDays, NOT ISBLANK ( [Packages] ) )
+VAR Higher = COUNTROWS ( FILTER ( WithData, [Packages] > ThisDay ) )
+RETURN
+    IF (
+        HASONEVALUE ( DimDate[Date] ) && NOT ISBLANK ( ThisDay ),
+        FORMAT ( Higher + 1, "0" ) & " of " & FORMAT ( COUNTROWS ( WithData ) + 1, "0" )
+    )
+
+Orders Same Weekday Avg =
+VAR SelDate = MAX ( DimDate[Date] )
+VAR PriorDays =
+    CALCULATETABLE (
+        VALUES ( DimDate[Date] ),
+        REMOVEFILTERS ( DimDate ),
+        DimDate[Date] < SelDate,
+        DimDate[Date] >= SelDate - 7 * 26,
+        DimDate[WeekdayNumber] = WEEKDAY ( SelDate, 2 )
+    )
+RETURN
+    IF ( HASONEVALUE ( DimDate[Date] ), AVERAGEX ( PriorDays, [Orders] ) )
+
+Orders vs Same Weekday % =
+VAR Avg = [Orders Same Weekday Avg]
+RETURN IF ( NOT ISBLANK ( [Orders] ), DIVIDE ( [Orders] - Avg, Avg ) )
+
+Kits Same Weekday Avg =
+VAR SelDate = MAX ( DimDate[Date] )
+VAR PriorDays =
+    CALCULATETABLE (
+        VALUES ( DimDate[Date] ),
+        REMOVEFILTERS ( DimDate ),
+        DimDate[Date] < SelDate,
+        DimDate[Date] >= SelDate - 7 * 26,
+        DimDate[WeekdayNumber] = WEEKDAY ( SelDate, 2 )
+    )
+RETURN
+    IF ( HASONEVALUE ( DimDate[Date] ), AVERAGEX ( PriorDays, [Kits] ) )
+
+Kits vs Same Weekday % =
+VAR Avg = [Kits Same Weekday Avg]
+RETURN IF ( NOT ISBLANK ( [Kits] ), DIVIDE ( [Kits] - Avg, Avg ) )
+
+
+// ---------------------------------------------------------------------
+//  WEEK OVER WEEK AND MONTH OVER MONTH
+//  Like for like: the current, partial week or month is compared with the
+//  same days of the previous one, never with a full period, because the
+//  range is capped at the last ship date before it is shifted back.
+//  A weekday slicer is respected: with Mondays selected, a month row
+//  compares this month's Mondays with last month's Mondays. On a single
+//  day, Prior Month is the same date a month earlier.
+//  REMOVEFILTERS ( DimDate ) is explicit so the measures work even if
+//  DimDate has not been marked as the date table yet.
+// ---------------------------------------------------------------------
+
+Last Ship Date =
+CALCULATE ( MAX ( FactPackage[ShipDate] ), REMOVEFILTERS () )
+
+Packages Prior Week =
+VAR LastDate = [Last Ship Date]
+VAR FirstDay = MIN ( DimDate[Date] )
+VAR LastDay  = MIN ( MAX ( DimDate[Date] ), LastDate )
+VAR Weekdays = VALUES ( DimDate[WeekdayNumber] )
+RETURN
+    IF (
+        FirstDay <= LastDate,
+        CALCULATE (
+            [Packages],
+            REMOVEFILTERS ( DimDate ),
+            DimDate[Date] >= FirstDay - 7 && DimDate[Date] <= LastDay - 7,
+            Weekdays
+        )
+    )
+
+Packages WoW % = DIVIDE ( [Packages] - [Packages Prior Week], [Packages Prior Week] )
+
+Packages Prior Month =
+VAR LastDate = [Last Ship Date]
+VAR FirstDay = MIN ( DimDate[Date] )
+VAR LastDay  = MIN ( MAX ( DimDate[Date] ), LastDate )
+VAR OneDay   = HASONEVALUE ( DimDate[Date] )
+VAR Selected = VALUES ( DimDate[WeekdayNumber] )
+VAR Weekdays = FILTER ( ALL ( DimDate[WeekdayNumber] ), OneDay || DimDate[WeekdayNumber] IN Selected )
+RETURN
+    IF (
+        FirstDay <= LastDate,
+        CALCULATE (
+            [Packages],
+            REMOVEFILTERS ( DimDate ),
+            DimDate[Date] >= EDATE ( FirstDay, -1 ) && DimDate[Date] <= EDATE ( LastDay, -1 ),
+            Weekdays
+        )
+    )
+
+Packages MoM % = DIVIDE ( [Packages] - [Packages Prior Month], [Packages Prior Month] )
+
+Orders Prior Week =
+VAR LastDate = [Last Ship Date]
+VAR FirstDay = MIN ( DimDate[Date] )
+VAR LastDay  = MIN ( MAX ( DimDate[Date] ), LastDate )
+VAR Weekdays = VALUES ( DimDate[WeekdayNumber] )
+RETURN
+    IF (
+        FirstDay <= LastDate,
+        CALCULATE (
+            [Orders],
+            REMOVEFILTERS ( DimDate ),
+            DimDate[Date] >= FirstDay - 7 && DimDate[Date] <= LastDay - 7,
+            Weekdays
+        )
+    )
+
+Orders WoW % = DIVIDE ( [Orders] - [Orders Prior Week], [Orders Prior Week] )
+
+Orders Prior Month =
+VAR LastDate = [Last Ship Date]
+VAR FirstDay = MIN ( DimDate[Date] )
+VAR LastDay  = MIN ( MAX ( DimDate[Date] ), LastDate )
+VAR OneDay   = HASONEVALUE ( DimDate[Date] )
+VAR Selected = VALUES ( DimDate[WeekdayNumber] )
+VAR Weekdays = FILTER ( ALL ( DimDate[WeekdayNumber] ), OneDay || DimDate[WeekdayNumber] IN Selected )
+RETURN
+    IF (
+        FirstDay <= LastDate,
+        CALCULATE (
+            [Orders],
+            REMOVEFILTERS ( DimDate ),
+            DimDate[Date] >= EDATE ( FirstDay, -1 ) && DimDate[Date] <= EDATE ( LastDay, -1 ),
+            Weekdays
+        )
+    )
+
+Orders MoM % = DIVIDE ( [Orders] - [Orders Prior Month], [Orders Prior Month] )
+
+Kits Prior Week =
+VAR LastDate = [Last Ship Date]
+VAR FirstDay = MIN ( DimDate[Date] )
+VAR LastDay  = MIN ( MAX ( DimDate[Date] ), LastDate )
+VAR Weekdays = VALUES ( DimDate[WeekdayNumber] )
+RETURN
+    IF (
+        FirstDay <= LastDate,
+        CALCULATE (
+            [Kits],
+            REMOVEFILTERS ( DimDate ),
+            DimDate[Date] >= FirstDay - 7 && DimDate[Date] <= LastDay - 7,
+            Weekdays
+        )
+    )
+
+Kits WoW % = DIVIDE ( [Kits] - [Kits Prior Week], [Kits Prior Week] )
+
+Kits Prior Month =
+VAR LastDate = [Last Ship Date]
+VAR FirstDay = MIN ( DimDate[Date] )
+VAR LastDay  = MIN ( MAX ( DimDate[Date] ), LastDate )
+VAR OneDay   = HASONEVALUE ( DimDate[Date] )
+VAR Selected = VALUES ( DimDate[WeekdayNumber] )
+VAR Weekdays = FILTER ( ALL ( DimDate[WeekdayNumber] ), OneDay || DimDate[WeekdayNumber] IN Selected )
+RETURN
+    IF (
+        FirstDay <= LastDate,
+        CALCULATE (
+            [Kits],
+            REMOVEFILTERS ( DimDate ),
+            DimDate[Date] >= EDATE ( FirstDay, -1 ) && DimDate[Date] <= EDATE ( LastDay, -1 ),
+            Weekdays
+        )
+    )
+
+Kits MoM % = DIVIDE ( [Kits] - [Kits Prior Month], [Kits Prior Month] )
+
+// ---------------------------------------------------------------------
+//  FRESHNESS. Put Data Status in the header of every page. A number
+//  nobody knows the age of gets argued about instead of acted on.
+// ---------------------------------------------------------------------
+
+Lake Through =
+CALCULATE ( MAX ( FactPackage[ShipDate] ), REMOVEFILTERS (), FactPackage[Source] = "Data Lake" )
+
+Latest SCI Upload =
+CALCULATE ( MAX ( FactPackage[FileModified] ), REMOVEFILTERS () )
+
+Data Status =
+VAR LakeThrough = [Lake Through]
+VAR SciAt = [Latest SCI Upload]
+RETURN
+    "History through " & FORMAT ( LakeThrough, "ddd d mmm" )
+        & IF (
+            ISBLANK ( SciAt ),
+            ". No SCI upload loaded.",
+            ". Latest day from SCI file saved " & FORMAT ( SciAt, "ddd h:mm AM/PM" ) & " (partial day)."
+        )
+
+
+// ---------------------------------------------------------------------
+//  DATA QUALITY. One card each on a builder's page. All should be zero or
+//  small and explained before the report is shared.
+// ---------------------------------------------------------------------
+
+// Must be 0. Anything else means the load produced two rows for an oLPN.
+Duplicate oLPN Rows = COUNTROWS ( FactPackage ) - [Packages]
+
+Packages From SCI          = CALCULATE ( [Packages], FactPackage[Source] = "SCI upload" )
+Packages Unknown Region    = CALCULATE ( [Packages], FactPackage[Region] = "Unknown" )
+Packages Unknown Condition = CALCULATE ( [Packages], FactPackage[ShippingCondition] = "Unknown" )
+Packages Condition From Map = CALCULATE ( [Packages], FactPackage[ConditionSource] = "Container map" )
+Packages Unmapped Container = CALCULATE ( [Packages], FactPackage[ContainerFamily] = "Unmapped" )
+Packages Unmapped Type     = CALCULATE ( [Packages], FactPackage[ProductType] = "Unmapped" )
+// Lines of one oLPN disagree on order, country, condition or container.
+Packages With Conflicts    = CALCULATE ( [Packages], FactPackage[ConflictFlag] = TRUE () )

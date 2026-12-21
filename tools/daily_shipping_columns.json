@@ -1,0 +1,17 @@
+{
+  "_comment": "Header names to look for in each export, per canonical column. Matching ignores case and extra spaces. The first header found wins. Keep in step with ColumnMap in model/daily-shipping/02_fnSciFileToLines.m. Confirm against a real SCI export: when a required column is missing, the tool prints every header it did find.",
+  "required": ["ShipDate", "OLPN"],
+  "columns": {
+    "ShipDate": ["ShipDate", "Ship Date", "Shipped Date", "Ship Date Time", "Shipped Dttm", "Actual Ship Date"],
+    "OLPN": ["OLPN", "oLPN", "OLPN Number", "OLPN Id", "LPN", "LPN Number", "Tc Lpn Id"],
+    "OrderID": ["OrderID", "Order ID", "Order", "Order Number", "Order Nbr", "Tc Order Id"],
+    "ItemNumber": ["ItemNumber", "Item Number", "Item", "Item Id", "Part Number", "Part"],
+    "KitQty": ["KitQty", "Kit Quantity", "Kit Qty", "Kits", "Shipped Kits"],
+    "ShipToCountry": ["ShipToCountry", "Ship To Country", "Ship to Country Code", "Destination Country", "Country"],
+    "ShippingCondition": ["ShippingCondition", "ShippingConditionRaw", "Shipping Condition", "Ship Condition", "Storage Condition"],
+    "ContainerSize": ["ContainerSize", "Container Size", "Container Type", "Box Size", "Carton Type"],
+    "RFID": ["RFID", "RFID Flag", "Is RFID"],
+    "TransportMode": ["TransportMode", "Transport Mode", "Mode", "Ship Via Mode", "Mode Of Transport"],
+    "FullCase": ["FullCase", "Full Case", "Full Case Flag", "Is Full Case"]
+  }
+}
